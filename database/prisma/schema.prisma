@@ -1,0 +1,468 @@
+// AOneAll — Unified Prisma Schema
+// Multi-tenant: every table scoped by cityId
+// Uses pgvector extension for AI embeddings
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions", "multiSchema"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [pgvector(map: "vector"), pgcrypto]
+}
+
+// ============================================================
+// CITY / TENANT
+// ============================================================
+
+model City {
+  id           String   @id @default(cuid())
+  name         String
+  nameAr       String
+  slug         String   @unique
+  country      String   @default("EG")
+  timezone     String   @default("Africa/Cairo")
+  currency     String   @default("EGP")
+  latitude     Float
+  longitude    Float
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+
+  users         User[]
+  drivers       DriverProfile[]
+  restaurants   Restaurant[]
+  rides         Ride[]
+  orders        Order[]
+  complaints    Complaint[]
+
+  @@map("cities")
+}
+
+// ============================================================
+// AUTHENTICATION & USERS
+// ============================================================
+
+model User {
+  id                String    @id @default(cuid())
+  cityId            String
+  email             String    @unique
+  phone             String    @unique
+  password          String
+  fullName          String
+  avatarUrl         String?
+  role              UserRole  @default(CUSTOMER)
+  isVerified        Boolean   @default(false)
+  isPhoneVerified   Boolean   @default(false)
+  isActive          Boolean   @default(true)
+  preferredLanguage String    @default("en")
+  lastLoginAt       DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  city              City             @relation(fields: [cityId], references: [id])
+  sessions          Session[]
+  customerProfile   CustomerProfile?
+  driverProfile     DriverProfile?
+  auditLogs         AuditLog[]
+
+  @@index([cityId])
+  @@index([email])
+  @@index([phone])
+  @@map("users")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  userId       String
+  refreshToken String   @unique
+  sessionId    String   @unique
+  deviceInfo   Json?
+  ipAddress    String?
+  isRevoked    Boolean  @default(false)
+  expiresAt    DateTime
+  createdAt    DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([sessionId])
+  @@map("sessions")
+}
+
+model CustomerProfile {
+  id                     String   @id @default(cuid())
+  userId                 String   @unique
+  cityId                 String
+  loyaltyPoints          Int      @default(0)
+  totalOrders            Int      @default(0)
+  totalRides             Int      @default(0)
+  preferredPaymentMethod String?
+  savedAddresses         Json     @default("[]")
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([cityId])
+  @@map("customer_profiles")
+}
+
+// ============================================================
+// TRANSPORTATION
+// ============================================================
+
+model DriverProfile {
+  id              String       @id @default(cuid())
+  userId          String       @unique
+  cityId          String
+  vehicleType     VehicleType  @default(ECONOMY)
+  vehiclePlate    String       @unique
+  vehicleModel    String
+  vehicleYear     Int
+  vehicleColor    String
+  licenseNumber   String       @unique
+  nationalId      String       @unique
+  rating          Float        @default(0)
+  totalRides      Int          @default(0)
+  totalEarnings   Decimal      @default(0) @db.Decimal(12, 2)
+  lastLocationLat Float?
+  lastLocationLng Float?
+  lastLocationAt  DateTime?
+  isAvailable     Boolean      @default(false)
+  status          DriverStatus @default(OFFLINE)
+  isVerified      Boolean      @default(false)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  user  User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  city  City   @relation(fields: [cityId], references: [id])
+  rides Ride[]
+
+  @@index([cityId])
+  @@index([status, isAvailable])
+  @@map("driver_profiles")
+}
+
+model Ride {
+  id                    String     @id @default(cuid())
+  cityId                String
+  customerId            String
+  driverId              String?
+  status                RideStatus @default(REQUESTED)
+  vehicleType           VehicleType
+  pickupLat             Float
+  pickupLng             Float
+  pickupAddress         String
+  dropoffLat            Float
+  dropoffLng            Float
+  dropoffAddress        String
+  estimatedDistanceKm   Float
+  estimatedDurationMin  Int
+  actualDistanceKm      Float?
+  actualDurationMin     Int?
+  baseFare              Decimal    @db.Decimal(10, 2)
+  surgeFactor           Float      @default(1.0)
+  totalFare             Decimal    @db.Decimal(10, 2)
+  platformFee           Decimal    @db.Decimal(10, 2)
+  paymentMethod         PaymentMethod
+  paymentStatus         PaymentStatus @default(PENDING)
+  customerRating        Int?
+  driverRating          Int?
+  cancelReason          String?
+  cancelledBy           String?
+  requestedAt           DateTime   @default(now())
+  acceptedAt            DateTime?
+  startedAt             DateTime?
+  completedAt           DateTime?
+  cancelledAt           DateTime?
+
+  city   City          @relation(fields: [cityId], references: [id])
+  driver DriverProfile? @relation(fields: [driverId], references: [id])
+
+  @@index([cityId, status])
+  @@index([customerId])
+  @@index([driverId])
+  @@index([requestedAt])
+  @@map("rides")
+}
+
+// ============================================================
+// RESTAURANTS & FOOD
+// ============================================================
+
+model Restaurant {
+  id                     String   @id @default(cuid())
+  cityId                 String
+  ownerId                String
+  name                   String
+  nameAr                 String
+  description            String?
+  cuisineTypes           String[]
+  logoUrl                String?
+  coverImageUrl          String?
+  address                String
+  locationLat            Float
+  locationLng            Float
+  phone                  String
+  rating                 Float    @default(0)
+  totalRatings           Int      @default(0)
+  deliveryFee            Decimal  @default(0) @db.Decimal(8, 2)
+  minOrderAmount         Decimal  @default(0) @db.Decimal(8, 2)
+  estimatedDeliveryMin   Int      @default(30)
+  isActive               Boolean  @default(true)
+  isOpen                 Boolean  @default(false)
+  openingHours           Json
+  tags                   String[]
+  embedding              Unsupported("vector(1536)")?
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  city       City            @relation(fields: [cityId], references: [id])
+  categories MenuCategory[]
+  orders     Order[]
+
+  @@index([cityId])
+  @@index([cityId, isActive, isOpen])
+  @@map("restaurants")
+}
+
+model MenuCategory {
+  id           String   @id @default(cuid())
+  restaurantId String
+  name         String
+  nameAr       String
+  sortOrder    Int      @default(0)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  items      MenuItem[]
+
+  @@index([restaurantId])
+  @@map("menu_categories")
+}
+
+model MenuItem {
+  id                  String   @id @default(cuid())
+  restaurantId        String
+  categoryId          String
+  name                String
+  nameAr              String
+  description         String?
+  price               Decimal  @db.Decimal(8, 2)
+  discountPrice       Decimal? @db.Decimal(8, 2)
+  imageUrl            String?
+  isAvailable         Boolean  @default(true)
+  preparationTimeMin  Int      @default(15)
+  calories            Int?
+  allergens           String[]
+  extras              Json     @default("[]")
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  category   MenuCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  orderItems OrderItem[]
+
+  @@index([restaurantId])
+  @@index([categoryId])
+  @@map("menu_items")
+}
+
+model Order {
+  id                   String      @id @default(cuid())
+  cityId               String
+  customerId           String
+  restaurantId         String
+  driverId             String?
+  status               OrderStatus @default(PENDING)
+  items                Json
+  subtotal             Decimal     @db.Decimal(10, 2)
+  deliveryFee          Decimal     @db.Decimal(8, 2)
+  discount             Decimal     @default(0) @db.Decimal(8, 2)
+  tax                  Decimal     @default(0) @db.Decimal(8, 2)
+  total                Decimal     @db.Decimal(10, 2)
+  paymentMethod        PaymentMethod
+  paymentStatus        PaymentStatus @default(PENDING)
+  deliveryAddress      String
+  deliveryLat          Float
+  deliveryLng          Float
+  estimatedDeliveryMin Int          @default(30)
+  customerNotes        String?
+  cancelReason         String?
+  rating               Int?
+  ratingComment        String?
+  placedAt             DateTime    @default(now())
+  confirmedAt          DateTime?
+  preparedAt           DateTime?
+  pickedUpAt           DateTime?
+  deliveredAt          DateTime?
+  cancelledAt          DateTime?
+
+  city       City       @relation(fields: [cityId], references: [id])
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id])
+  orderItems OrderItem[]
+
+  @@index([cityId, status])
+  @@index([customerId])
+  @@index([restaurantId])
+  @@index([placedAt])
+  @@map("orders")
+}
+
+model OrderItem {
+  id           String   @id @default(cuid())
+  orderId      String
+  menuItemId   String
+  name         String
+  quantity     Int
+  unitPrice    Decimal  @db.Decimal(8, 2)
+  totalPrice   Decimal  @db.Decimal(8, 2)
+  extras       Json     @default("[]")
+  notes        String?
+
+  order    Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItem MenuItem @relation(fields: [menuItemId], references: [id])
+
+  @@index([orderId])
+  @@map("order_items")
+}
+
+// ============================================================
+// AUDIT & COMPLIANCE
+// ============================================================
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  cityId     String?
+  action     String
+  resource   String
+  resourceId String?
+  oldValue   Json?
+  newValue   Json?
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([cityId])
+  @@index([resource, resourceId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// ============================================================
+// CITY SERVICES
+// ============================================================
+
+model Complaint {
+  id          String          @id @default(cuid())
+  cityId      String
+  userId      String
+  category    String
+  title       String
+  description String
+  imageUrls   String[]
+  locationLat Float?
+  locationLng Float?
+  address     String?
+  status      ComplaintStatus @default(OPEN)
+  assignedTo  String?
+  resolution  String?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  resolvedAt  DateTime?
+
+  city City @relation(fields: [cityId], references: [id])
+
+  @@index([cityId, status])
+  @@index([userId])
+  @@map("complaints")
+}
+
+// ============================================================
+// ENUMS
+// ============================================================
+
+enum UserRole {
+  CUSTOMER
+  DRIVER
+  RESTAURANT_OWNER
+  RESTAURANT_STAFF
+  HOTEL_MANAGER
+  DOCTOR
+  MECHANIC
+  SERVICE_CENTER
+  SUPPLIER
+  CITY_ADMIN
+  SUPER_ADMIN
+}
+
+enum RideStatus {
+  REQUESTED
+  SEARCHING
+  DRIVER_ASSIGNED
+  DRIVER_ARRIVING
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  NO_DRIVER_FOUND
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  PREPARING
+  READY
+  PICKED_UP
+  OUT_FOR_DELIVERY
+  DELIVERED
+  CANCELLED
+  REFUNDED
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  WALLET
+  BANK_TRANSFER
+}
+
+enum VehicleType {
+  ECONOMY
+  STANDARD
+  PREMIUM
+  SUV
+  VAN
+  MOTORCYCLE
+  TUK_TUK
+}
+
+enum DriverStatus {
+  OFFLINE
+  ONLINE
+  ON_RIDE
+  ON_DELIVERY
+}
+
+enum ComplaintStatus {
+  OPEN
+  IN_REVIEW
+  ASSIGNED
+  RESOLVED
+  CLOSED
+}

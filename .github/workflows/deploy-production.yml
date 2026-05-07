@@ -1,0 +1,65 @@
+name: Deploy to Production
+
+on:
+  workflow_dispatch:        # Manual trigger only
+    inputs:
+      services:
+        description: 'Services to deploy (comma-separated, or "all")'
+        required: true
+        default: 'all'
+      confirm:
+        description: 'Type DEPLOY to confirm production deployment'
+        required: true
+
+jobs:
+  validate:
+    name: Validate Deployment
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check confirmation
+        run: |
+          if [[ "${{ github.event.inputs.confirm }}" != "DEPLOY" ]]; then
+            echo "Deployment not confirmed. Type DEPLOY to proceed."
+            exit 1
+          fi
+
+  deploy-production:
+    name: Production Deployment
+    needs: validate
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Login to Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Deploy to Kubernetes (Production)
+        run: |
+          echo "${{ secrets.PRODUCTION_KUBECONFIG }}" | base64 -d > kubeconfig.yaml
+          export KUBECONFIG=kubeconfig.yaml
+          kubectl set image deployment/auth-service \
+            auth-service=ghcr.io/${{ github.repository }}/auth-service:latest \
+            -n aoneall-production
+          kubectl rollout status deployment/auth-service \
+            -n aoneall-production --timeout=10m
+
+      - name: Run database migrations
+        run: |
+          kubectl exec -n aoneall-production \
+            deployment/auth-service -- \
+            npx prisma migrate deploy
+
+      - name: Notify deployment
+        uses: slackapi/slack-github-action@v2
+        with:
+          webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
+          webhook-type: incoming-webhook
+          payload: |
+            {
+              "text": ":rocket: Production deployment complete — ${{ github.sha }} deployed by ${{ github.actor }}"
+            }

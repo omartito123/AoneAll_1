@@ -1,0 +1,239 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [develop]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ============================================================
+  # CHANGE DETECTION — only run affected pipelines
+  # ============================================================
+  detect-changes:
+    name: Detect Changed Packages
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      mobile: ${{ steps.filter.outputs.mobile }}
+      dashboard: ${{ steps.filter.outputs.dashboard }}
+      ai: ${{ steps.filter.outputs.ai }}
+      packages: ${{ steps.filter.outputs.packages }}
+      database: ${{ steps.filter.outputs.database }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            backend:
+              - 'backend/**'
+              - 'packages/shared-types/**'
+              - 'packages/validation/**'
+            mobile:
+              - 'apps/customer-app/**'
+              - 'apps/provider-app/**'
+              - 'apps/supplier-app/**'
+              - 'packages/mobile-core/**'
+            dashboard:
+              - 'apps/super-admin-dashboard/**'
+            ai:
+              - 'ai-services/**'
+            packages:
+              - 'packages/**'
+            database:
+              - 'database/**'
+
+  # ============================================================
+  # BACKEND CI
+  # ============================================================
+  backend-ci:
+    name: Backend CI
+    needs: detect-changes
+    if: needs.detect-changes.outputs.backend == 'true' || needs.detect-changes.outputs.packages == 'true'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: aoneall_test
+          POSTGRES_PASSWORD: test_password
+          POSTGRES_DB: aoneall_test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+      redis:
+        image: redis:7.4-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 6379:6379
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type check — all packages
+        run: pnpm turbo typecheck --filter=./packages/... --filter=./backend/...
+
+      - name: Lint — all packages
+        run: pnpm turbo lint --filter=./packages/... --filter=./backend/...
+
+      - name: Run tests
+        run: pnpm turbo test --filter=./backend/...
+        env:
+          DATABASE_URL: postgresql://aoneall_test:test_password@localhost:5432/aoneall_test
+          REDIS_URL: redis://localhost:6379
+          JWT_SECRET: test-jwt-secret-for-ci
+
+      - name: Build — verify compilation
+        run: pnpm turbo build --filter=./backend/...
+
+  # ============================================================
+  # MOBILE CI
+  # ============================================================
+  mobile-ci:
+    name: Mobile Apps CI
+    needs: detect-changes
+    if: needs.detect-changes.outputs.mobile == 'true' || needs.detect-changes.outputs.packages == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type check — customer-app
+        run: pnpm turbo typecheck --filter=@aoneall/customer-app
+
+      - name: Type check — provider-app
+        run: pnpm turbo typecheck --filter=@aoneall/provider-app
+
+      - name: Type check — supplier-app
+        run: pnpm turbo typecheck --filter=@aoneall/supplier-app
+
+      - name: Lint — all mobile apps
+        run: pnpm turbo lint --filter=./apps/customer-app --filter=./apps/provider-app --filter=./apps/supplier-app
+
+  # ============================================================
+  # DASHBOARD CI
+  # ============================================================
+  dashboard-ci:
+    name: Admin Dashboard CI
+    needs: detect-changes
+    if: needs.detect-changes.outputs.dashboard == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type check
+        run: pnpm turbo typecheck --filter=@aoneall/super-admin-dashboard
+
+      - name: Lint
+        run: pnpm turbo lint --filter=@aoneall/super-admin-dashboard
+
+      - name: Build
+        run: pnpm turbo build --filter=@aoneall/super-admin-dashboard
+
+  # ============================================================
+  # AI SERVICES CI
+  # ============================================================
+  ai-ci:
+    name: AI Services CI
+    needs: detect-changes
+    if: needs.detect-changes.outputs.ai == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install ruff (linter)
+        run: pip install ruff mypy
+
+      - name: Lint — recommendation-engine
+        run: ruff check ai-services/recommendation-engine/
+
+      - name: Lint — chatbot-engine
+        run: ruff check ai-services/chatbot-engine/
+
+  # ============================================================
+  # SECURITY SCAN
+  # ============================================================
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Trivy vulnerability scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          severity: 'CRITICAL,HIGH'
+          exit-code: '1'
+          ignore-unfixed: true
+
+  # ============================================================
+  # FINAL STATUS CHECK (required for branch protection)
+  # ============================================================
+  ci-success:
+    name: CI Passed
+    runs-on: ubuntu-latest
+    needs: [backend-ci, mobile-ci, dashboard-ci, ai-ci]
+    if: always()
+    steps:
+      - name: Check all jobs
+        run: |
+          if [[ "${{ contains(needs.*.result, 'failure') }}" == "true" ]]; then
+            echo "One or more CI jobs failed"
+            exit 1
+          fi
+          echo "All CI checks passed"

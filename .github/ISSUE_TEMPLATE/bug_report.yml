@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report a bug in AOneAll platform
+labels: ["bug", "needs-triage"]
+body:
+  - type: dropdown
+    id: service
+    attributes:
+      label: Affected Service / App
+      options:
+        - customer-app
+        - provider-app
+        - supplier-app
+        - super-admin-dashboard
+        - auth-service
+        - transportation-service
+        - restaurant-service
+        - AI services
+        - infrastructure
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Bug Description
+      description: What happened? What did you expect?
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Go to...
+        2. Click on...
+        3. See error...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Error Output
+      render: shell

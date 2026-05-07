@@ -1,0 +1,244 @@
+version: '3.9'
+
+name: aoneall
+
+x-node-base: &node-base
+  build:
+    context: ../..
+    dockerfile: infrastructure/docker/Dockerfile.node
+  environment:
+    - NODE_ENV=development
+    - DATABASE_URL=postgresql://aoneall:aoneall_dev_password@postgres:5432/aoneall_dev
+    - REDIS_URL=redis://redis:6379
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  networks:
+    - aoneall-network
+
+x-python-base: &python-base
+  build:
+    context: ../..
+    dockerfile: infrastructure/docker/Dockerfile.python
+  environment:
+    - APP_ENV=development
+    - DATABASE_URL=postgresql+asyncpg://aoneall:aoneall_dev_password@postgres:5432/aoneall_dev
+    - REDIS_URL=redis://redis:6379
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  networks:
+    - aoneall-network
+
+services:
+  # ============================================================
+  # INFRASTRUCTURE
+  # ============================================================
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: aoneall-postgres
+    environment:
+      POSTGRES_USER: aoneall
+      POSTGRES_PASSWORD: aoneall_dev_password
+      POSTGRES_DB: aoneall_dev
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ../docker/init-db.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aoneall -d aoneall_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - aoneall-network
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: aoneall-redis
+    command: redis-server --requirepass "" --maxmemory 512mb --maxmemory-policy allkeys-lru
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - aoneall-network
+
+  # ============================================================
+  # BACKEND SERVICES
+  # ============================================================
+
+  api-gateway:
+    <<: *node-base
+    container_name: aoneall-api-gateway
+    build:
+      context: ../..
+      dockerfile: backend/api-gateway/Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - AUTH_SERVICE_URL=http://auth-service:3001
+      - USER_SERVICE_URL=http://user-service:3002
+      - TRANSPORT_SERVICE_URL=http://transportation-service:3003
+      - RESTAURANT_SERVICE_URL=http://restaurant-service:3004
+      - LOGISTICS_SERVICE_URL=http://logistics-service:3007
+      - NOTIFICATION_SERVICE_URL=http://notification-service:3009
+      - AI_ORCHESTRATOR_URL=http://ai-orchestrator:3012
+      - REALTIME_SERVICE_URL=http://realtime-service:3013
+    depends_on:
+      - auth-service
+
+  auth-service:
+    <<: *node-base
+    container_name: aoneall-auth-service
+    build:
+      context: ../..
+      dockerfile: backend/services/auth-service/Dockerfile
+    ports:
+      - "3001:3001"
+    environment:
+      - AUTH_SERVICE_PORT=3001
+      - JWT_SECRET=dev-secret-change-in-production
+
+  transportation-service:
+    <<: *node-base
+    container_name: aoneall-transport-service
+    build:
+      context: ../..
+      dockerfile: backend/services/transportation-service/Dockerfile
+    ports:
+      - "3003:3003"
+    environment:
+      - TRANSPORT_SERVICE_PORT=3003
+      - GOOGLE_MAPS_API_KEY=${GOOGLE_MAPS_API_KEY}
+
+  restaurant-service:
+    <<: *node-base
+    container_name: aoneall-restaurant-service
+    build:
+      context: ../..
+      dockerfile: backend/services/restaurant-service/Dockerfile
+    ports:
+      - "3004:3004"
+    environment:
+      - RESTAURANT_SERVICE_PORT=3004
+
+  realtime-service:
+    <<: *node-base
+    container_name: aoneall-realtime-service
+    build:
+      context: ../..
+      dockerfile: backend/services/realtime-service/Dockerfile
+    ports:
+      - "3013:3013"
+    environment:
+      - REALTIME_SERVICE_PORT=3013
+
+  notification-service:
+    <<: *node-base
+    container_name: aoneall-notification-service
+    build:
+      context: ../..
+      dockerfile: backend/services/notification-service/Dockerfile
+    ports:
+      - "3009:3009"
+    environment:
+      - NOTIFICATION_SERVICE_PORT=3009
+
+  # ============================================================
+  # AI SERVICES
+  # ============================================================
+
+  recommendation-engine:
+    <<: *python-base
+    container_name: aoneall-recommendation-engine
+    build:
+      context: ai-services/recommendation-engine
+      dockerfile: Dockerfile
+    ports:
+      - "8001:8001"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - SERVICE_PORT=8001
+
+  chatbot-engine:
+    <<: *python-base
+    container_name: aoneall-chatbot-engine
+    build:
+      context: ai-services/chatbot-engine
+      dockerfile: Dockerfile
+    ports:
+      - "8006:8006"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - SERVICE_PORT=8006
+
+  # ============================================================
+  # FRONTEND (development)
+  # ============================================================
+
+  super-admin-dashboard:
+    container_name: aoneall-dashboard
+    build:
+      context: apps/super-admin-dashboard
+      dockerfile: Dockerfile
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_URL=http://localhost:3000
+    depends_on:
+      - api-gateway
+    networks:
+      - aoneall-network
+
+  # ============================================================
+  # MONITORING (local dev)
+  # ============================================================
+
+  prometheus:
+    image: prom/prometheus:v2.55.0
+    container_name: aoneall-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ../monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+    networks:
+      - aoneall-network
+    profiles:
+      - monitoring
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: aoneall-grafana
+    ports:
+      - "3030:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=aoneall_grafana
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ../monitoring/grafana/dashboards:/var/lib/grafana/dashboards
+    networks:
+      - aoneall-network
+    profiles:
+      - monitoring
+
+volumes:
+  postgres-data:
+  redis-data:
+  grafana-data:
+
+networks:
+  aoneall-network:
+    driver: bridge

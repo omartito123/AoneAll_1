@@ -1,0 +1,8 @@
+packages:
+  - "apps/*"
+  - "backend/api-gateway"
+  - "backend/services/*"
+  - "backend/background-workers/*"
+  - "packages/*"
+  - "event-bus"
+  - "internal-cli-tools"
